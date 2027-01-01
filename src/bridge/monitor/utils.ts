@@ -1,4 +1,4 @@
-import { num, uint256, type RpcProvider } from "starknet";
+import { num, RpcError, uint256, type RpcProvider } from "starknet";
 import type { Provider, TransactionReceipt } from "ethers";
 import { BridgeTransferStatus } from "@/bridge/monitor/types";
 import { type StarkZapLogger, NOOP_LOGGER } from "@/logger";
@@ -7,11 +7,16 @@ import { type StarkZapLogger, NOOP_LOGGER } from "@/logger";
  * Checks the current status of a Starknet transaction.
  *
  * Returns one of:
- * - `NOT_SUBMITTED_ON_STARKNET` – hash not found or response error.
+ * - `NOT_SUBMITTED_ON_STARKNET` – the node answered that the hash is not found.
  * - `ERROR` – transaction was reverted.
  * - `SUBMITTED_ON_STARKNET` – transaction received but not yet accepted on L2.
  * - `CONFIRMED_ON_STARKNET` – accepted on L2 (soft finality).
  * - `COMPLETED_ON_STARKNET` – accepted on L1 (highest finality).
+ *
+ * Any other failure (rate limit, timeout, server error) says nothing about the
+ * transaction, so it is rethrown, as `getEthereumTxStatus` does.
+ *
+ * @throws The provider's error, when the status could not be determined.
  */
 export async function checkStarknetTxStatus(
   txHash: string,
@@ -24,7 +29,10 @@ export async function checkStarknetTxStatus(
     receipt = await provider.getTransactionReceipt(txHash);
   } catch (e) {
     logger.debug(`SN TX: [${txHash}]`, e);
-    return BridgeTransferStatus.NOT_SUBMITTED_ON_STARKNET;
+    if (e instanceof RpcError && e.isType("TXN_HASH_NOT_FOUND")) {
+      return BridgeTransferStatus.NOT_SUBMITTED_ON_STARKNET;
+    }
+    throw e;
   }
 
   if (receipt.isError()) {
