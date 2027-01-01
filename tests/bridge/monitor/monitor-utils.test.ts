@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider, TransactionReceipt } from "ethers";
-import type { RpcProvider } from "starknet";
+import { RpcError, type RpcProvider } from "starknet";
 import {
   checkStarknetTxStatus,
   findMailboxMessageId,
@@ -31,14 +31,39 @@ function starkReceipt(overrides: {
 }
 
 describe("checkStarknetTxStatus", () => {
-  it("returns NOT_SUBMITTED_ON_STARKNET when getTransactionReceipt throws", async () => {
+  it("returns NOT_SUBMITTED_ON_STARKNET when the node has no such transaction", async () => {
+    const notFound = new RpcError(
+      { code: 29, message: "Transaction hash not found" },
+      "starknet_getTransactionReceipt",
+      { transaction_hash: "0xabc" }
+    );
     const provider = {
-      getTransactionReceipt: vi.fn().mockRejectedValue(new Error("rpc")),
+      getTransactionReceipt: vi.fn().mockRejectedValue(notFound),
     } as unknown as RpcProvider;
 
     await expect(checkStarknetTxStatus("0xabc", provider)).resolves.toBe(
       BridgeTransferStatus.NOT_SUBMITTED_ON_STARKNET
     );
+  });
+
+  it.each([
+    ["a rate limit", new Error("429 Too Many Requests")],
+    ["a server error", new Error("503 Service Unavailable")],
+    ["a timeout", new Error("ETIMEDOUT")],
+    [
+      "an RPC error that is not about the hash",
+      new RpcError(
+        { code: 24, message: "Block not found" },
+        "starknet_getTransactionReceipt",
+        { transaction_hash: "0xabc" }
+      ),
+    ],
+  ])("rethrows %s instead of reporting a status", async (_name, error) => {
+    const provider = {
+      getTransactionReceipt: vi.fn().mockRejectedValue(error),
+    } as unknown as RpcProvider;
+
+    await expect(checkStarknetTxStatus("0xabc", provider)).rejects.toBe(error);
   });
 
   it("maps ACCEPTED_ON_L1 to COMPLETED_ON_STARKNET", async () => {
